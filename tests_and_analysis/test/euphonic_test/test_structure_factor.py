@@ -242,6 +242,20 @@ class TestStructureFactorCreation:
     def test_create(self, sf_creator):
         sf, expected_sf = sf_creator
         check_structure_factor(sf, expected_sf, sum_sf=False)
+        assert len(sf) == len(expected_sf.qpts)
+        assert bool(sf)
+
+    def test_create_empty(self):
+        crystal = get_crystal('quartz')
+        shape = (0, 3*crystal.n_atoms)
+        sf = StructureFactor(
+            crystal, np.empty((0, 3)), np.empty(shape)*ureg.meV,
+            np.empty(shape)*ureg.fm**2,
+        )
+
+        assert len(sf) == 0
+        assert not sf
+        npt.assert_array_equal(sf.weights, np.empty(0), strict=True)
 
     faulty_elements = [
         ('crystal', get_crystal('LZO'), ValueError),

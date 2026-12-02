@@ -3,9 +3,9 @@
 
 - Features
 
-  - Use len() to count q-points in frequency, phonon-mode and structure-factor
-    objects. Objects with no q-points are false in Boolean contexts and can be
-    constructed without specifying weights.
+  - Allow QpointFrequencies, QpointPhononModes and StructureFactor objects to
+    be empty with no q-points. Support ``len()`` to get the number of q-points in
+    the data. Empty objects are "falsy".
 
 - Maintenance
 

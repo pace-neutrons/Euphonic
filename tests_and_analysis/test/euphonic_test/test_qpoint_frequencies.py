@@ -12,15 +12,14 @@ import pytest
 from euphonic import (
     Crystal,
     QpointFrequencies,
-    QpointPhononModes,
     Spectrum1D,
-    StructureFactor,
     ureg,
 )
 from euphonic.readers.phonopy import ImportPhonopyReaderError
 from tests_and_analysis.test.euphonic_test.test_crystal import (
     ExpectedCrystal,
     check_crystal,
+    get_crystal,
 )
 from tests_and_analysis.test.euphonic_test.test_force_constants import (
     get_fc_path,
@@ -151,31 +150,6 @@ def check_qpt_freqs(
         atol=FLOAT64_EPS)
 
 
-@pytest.mark.parametrize('container', (
-    QpointFrequencies, QpointPhononModes, StructureFactor,
-))
-@pytest.mark.parametrize('n_qpts', [0, 2])
-def test_qpoint_count_and_default_weights(container, n_qpts):
-    crystal = Crystal(np.eye(3)*ureg.angstrom,
-                      np.zeros((1, 3)),
-                      np.array(['Si']),
-                      np.array([28.085])*ureg.amu)
-    qpts = np.zeros((n_qpts, 3))
-    frequencies = np.ones((n_qpts, 3))*ureg.meV
-    kwargs = {}
-    if container is QpointPhononModes:
-        kwargs['eigenvectors'] = np.zeros((n_qpts, 3, 1, 3), dtype=complex)
-    elif container is StructureFactor:
-        kwargs['structure_factors'] = np.zeros((n_qpts, 3))*ureg.fm**2
-
-    data = container(crystal, qpts, frequencies, **kwargs)
-
-    assert len(data) == n_qpts
-    assert bool(data) is (n_qpts > 0)
-    expected = np.array([0.5, 0.5] if n_qpts else [], dtype=float)
-    npt.assert_array_equal(data.weights, expected, strict=True)
-
-
 class TestQpointFrequenciesCreation:
 
     @pytest.mark.parametrize('expected_qpt_freqs', [
@@ -189,6 +163,19 @@ class TestQpointFrequenciesCreation:
         args, kwargs = expected_qpt_freqs.to_constructor_args()
         qpt_freqs = QpointFrequencies(*args, **kwargs)
         check_qpt_freqs(qpt_freqs, expected_qpt_freqs)
+        assert len(qpt_freqs) == len(expected_qpt_freqs.qpts)
+        assert bool(qpt_freqs)
+
+    def test_create_empty(self):
+        crystal = get_crystal('quartz')
+        qpt_freqs = QpointFrequencies(
+            crystal, np.empty((0, 3)),
+            np.empty((0, 3*crystal.n_atoms))*ureg.meV,
+        )
+
+        assert len(qpt_freqs) == 0
+        assert not qpt_freqs
+        npt.assert_array_equal(qpt_freqs.weights, np.empty(0), strict=True)
 
     @pytest.mark.parametrize('expected_qpt_freqs', [
         get_expected_qpt_freqs(

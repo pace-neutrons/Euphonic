@@ -189,6 +189,20 @@ class TestQpointPhononModesCreation:
         qpt_ph_modes = QpointPhononModes(*args, **kwargs)
         check_qpt_ph_modes(qpt_ph_modes, expected_qpt_ph_modes,
                            check_evecs=True)
+        assert len(qpt_ph_modes) == len(expected_qpt_ph_modes.qpts)
+        assert bool(qpt_ph_modes)
+
+    def test_create_empty(self):
+        crystal = get_crystal('quartz')
+        n_at = crystal.n_atoms
+        qpt_ph_modes = QpointPhononModes(
+            crystal, np.empty((0, 3)), np.empty((0, 3*n_at))*ureg.meV,
+            np.empty((0, 3*n_at, n_at, 3), dtype=complex),
+        )
+
+        assert len(qpt_ph_modes) == 0
+        assert not qpt_ph_modes
+        npt.assert_array_equal(qpt_ph_modes.weights, np.empty(0), strict=True)
 
     @pytest.mark.parametrize('expected_qpt_ph_modes', [
         get_expected_qpt_ph_modes('quartz'),
