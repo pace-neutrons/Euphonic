@@ -190,7 +190,7 @@ class TestQpointPhononModesCreation:
         check_qpt_ph_modes(qpt_ph_modes, expected_qpt_ph_modes,
                            check_evecs=True)
         assert len(qpt_ph_modes) == len(expected_qpt_ph_modes.qpts)
-        assert bool(qpt_ph_modes)
+        assert qpt_ph_modes
 
     def test_create_empty(self):
         crystal = get_crystal('quartz')

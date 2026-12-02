@@ -164,7 +164,7 @@ class TestQpointFrequenciesCreation:
         qpt_freqs = QpointFrequencies(*args, **kwargs)
         check_qpt_freqs(qpt_freqs, expected_qpt_freqs)
         assert len(qpt_freqs) == len(expected_qpt_freqs.qpts)
-        assert bool(qpt_freqs)
+        assert qpt_freqs
 
     def test_create_empty(self):
         crystal = get_crystal('quartz')

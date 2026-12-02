@@ -243,7 +243,7 @@ class TestStructureFactorCreation:
         sf, expected_sf = sf_creator
         check_structure_factor(sf, expected_sf, sum_sf=False)
         assert len(sf) == len(expected_sf.qpts)
-        assert bool(sf)
+        assert sf
 
     def test_create_empty(self):
         crystal = get_crystal('quartz')
