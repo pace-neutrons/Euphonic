@@ -7,6 +7,9 @@
     be empty with no q-points. Support ``len()`` to get the number of q-points in
     the data. Empty objects are "falsy".
 
+  - Add an optional low-frequency intensity cutoff to
+    ``QpointPhononModes.calculate_structure_factor``.
+
 - Maintenance
 
   - Migrated some CI steps to "ubuntu-slim" containers.
