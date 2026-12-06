@@ -7,6 +7,11 @@
     be empty with no q-points. Support ``len()`` to get the number of q-points in
     the data. Empty objects are "falsy".
 
+- Bug fixes
+
+  - The C extension now raises an error for crystals with more than
+    10922 atoms, where the dynamical matrix size overflowed a C ``int``.
+
 - Maintenance
 
   - Migrated some CI steps to "ubuntu-slim" containers.

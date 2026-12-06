@@ -1,6 +1,7 @@
 #define PY_SSIZE_T_CLEAN
 #define NPY_NO_DEPRECATED_API NPY_1_9_API_VERSION
 #define PY_ARRAY_UNIQUE_SYMBOL EUPHONIC_NPY_ARRAY_API
+#include <limits.h>
 #include <string.h>
 #include <stdbool.h>
 #include <omp.h>
@@ -158,6 +159,10 @@ static PyObject *calculate_phonons(PyObject *self, PyObject *args) {
             PyErr_Format(PyExc_RuntimeError,
                          "Failed to read attributes from Crystal object\n");
             return NULL;
+    }
+    if (n_atoms < 0 || (long long)n_atoms*n_atoms > (INT_MAX - 12LL*n_atoms)/18) {
+        PyErr_Format(PyExc_RuntimeError, "n_atoms is out of range\n");
+        return NULL;
     }
 
     // Point to Python array data
