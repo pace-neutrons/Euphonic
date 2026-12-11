@@ -1,9 +1,16 @@
 import json
 
+import numpy as np
 import numpy.testing as npt
 import pytest
 
-from euphonic import ForceConstants, QpointPhononModes, StructureFactor, ureg
+from euphonic import (
+    Crystal,
+    ForceConstants,
+    QpointPhononModes,
+    StructureFactor,
+    ureg,
+)
 from tests_and_analysis.test.euphonic_test.test_debye_waller import get_dw
 from tests_and_analysis.test.euphonic_test.test_qpoint_phonon_modes import (
     get_qpt_ph_modes,
@@ -231,3 +238,56 @@ class TestCalculateStructureFactorUsingReferenceData:
         aa2 = ureg('angstrom')**2
         npt.assert_allclose(sf_direct.structure_factors.to(aa2).magnitude,
                             sf_from_file.structure_factors.to(aa2).magnitude)
+
+
+def test_structure_factor_frequency_cutoff():
+    crystal = Crystal(
+        np.eye(3)*3.0*ureg('angstrom'),
+        np.zeros((1, 3)),
+        np.array(['Fe']),
+        np.array([55.845])*ureg('amu'),
+    )
+    qpts = np.array([[1.0, 1.0, 1.0], [1.1, 1.0, 1.0]])
+    frequencies = np.array([[1e-6, -2e-6, 0.0], [0.01, -5.0, 8.0]])
+    eigenvectors = np.tile(np.eye(3, dtype=complex)[None, :, None, :],
+                          (2, 1, 1, 1))
+    modes = QpointPhononModes(
+        crystal, qpts, frequencies*ureg('meV'), eigenvectors)
+    with np.errstate(divide='ignore'):
+        reference = modes.calculate_structure_factor()
+        zero_cutoff = modes.calculate_structure_factor(
+            frequency_min=ureg.Quantity(0, 'hartree'))
+    npt.assert_array_equal(zero_cutoff.structure_factors.magnitude,
+                           reference.structure_factors.magnitude)
+    with np.errstate(divide='raise', invalid='raise'):
+        actual = modes.calculate_structure_factor(
+            frequency_min=10*ureg('microelectron_volt'))
+
+    assert reference.structure_factors[0, 0].magnitude > 1e8
+    npt.assert_array_equal(actual.structure_factors[0].magnitude, np.zeros(3))
+    npt.assert_array_equal(actual.structure_factors[1].magnitude,
+                           reference.structure_factors[1].magnitude)
+    npt.assert_array_equal(actual.frequencies.magnitude,
+                           reference.frequencies.magnitude)
+
+    energy_bins = np.linspace(-10, 10, 80)*ureg('meV')
+    with np.errstate(divide='raise', invalid='raise'):
+        sqw_map = actual.calculate_sqw_map(
+            energy_bins, temperature=100*ureg('K'))
+    npt.assert_array_equal(sqw_map.z_data.magnitude[0], np.zeros(79))
+    assert np.isfinite(sqw_map.z_data.magnitude[1]).all()
+    assert np.max(sqw_map.z_data.magnitude[1]) > 0
+
+
+@pytest.mark.parametrize('cutoff', [-1, np.nan, np.inf, [0.01, 0.02]])
+def test_structure_factor_rejects_invalid_frequency_cutoff(cutoff, monkeypatch):
+    modes = get_qpt_ph_modes('quartz')
+
+    def unexpected_isotope_lookup(*_args):
+        pytest.fail('cutoff must be validated before loading isotope data')
+
+    monkeypatch.setattr('euphonic.qpoint_phonon_modes._get_isotope_data',
+                        unexpected_isotope_lookup)
+    with pytest.raises(ValueError, match='finite non-negative scalar'):
+        modes.calculate_structure_factor(
+            frequency_min=ureg.Quantity(cutoff, 'meV'))

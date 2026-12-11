@@ -193,6 +193,7 @@ class QpointPhononModes(QpointFrequencies):
         *,
         scattering_lengths: IsotopeDataset = 'Sears1992',
         dw: DebyeWaller | None = None,
+        frequency_min: Quantity = Quantity(0, 'hartree'),
         ) -> StructureFactor:
         """
         Calculate the one phonon inelastic scattering for neutrons at
@@ -226,6 +227,12 @@ class QpointPhononModes(QpointFrequencies):
             Data for thermal motion effects. Typically this is computed over a
             converged Monkhort-Pack grid, which need not correspond to the
             q-points of this QpointPhononModes object.
+        frequency_min
+            Finite, non-negative scalar Quantity in energy units. Defaults to zero.
+            Set intensities to zero for modes with absolute frequencies below
+            this threshold. By default, all modes are included. Use a cutoff
+            with care because modes at small nonzero frequencies can also
+            have physically meaningful intensity.
 
         Returns
         -------
@@ -266,6 +273,11 @@ class QpointPhononModes(QpointFrequencies):
         .. [1] M.T. Dove, Structure and Dynamics, Oxford University Press, Oxford, 2003, 225-226
 
         """  # noqa: E501
+
+        cutoff = frequency_min.to('hartree').magnitude
+        if np.ndim(cutoff) != 0 or not np.isfinite(cutoff) or cutoff < 0:
+            msg = 'frequency_min must be a finite non-negative scalar'
+            raise ValueError(msg)
 
         isotope_data = _get_isotope_data(scattering_lengths)
         sl = isotope_data.get_array(
@@ -310,8 +322,10 @@ class QpointPhononModes(QpointFrequencies):
         term = np.einsum('ijk,ik,k->ij', eigenv_dot_q, exp_factor, norm_factor)
 
         # Take mod squared and divide by frequency to get intensity
-        sf = np.real(
-            np.absolute(term*np.conj(term))/np.absolute(self._frequencies))
+        frequencies = np.absolute(self._frequencies)
+        if cutoff > 0:
+            frequencies = np.where(frequencies < cutoff, np.inf, frequencies)
+        sf = np.real(np.absolute(term*np.conj(term))/frequencies)
         sf /= 2*self.crystal.n_atoms
 
         return StructureFactor(
