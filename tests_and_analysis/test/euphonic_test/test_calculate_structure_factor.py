@@ -255,6 +255,10 @@ def test_structure_factor_frequency_cutoff():
         crystal, qpts, frequencies*ureg('meV'), eigenvectors)
     with np.errstate(divide='ignore'):
         reference = modes.calculate_structure_factor()
+        zero_cutoff = modes.calculate_structure_factor(
+            frequency_min=ureg.Quantity(0, 'hartree'))
+    npt.assert_array_equal(zero_cutoff.structure_factors.magnitude,
+                           reference.structure_factors.magnitude)
     with np.errstate(divide='raise', invalid='raise'):
         actual = modes.calculate_structure_factor(
             frequency_min=10*ureg('microelectron_volt'))
@@ -276,8 +280,14 @@ def test_structure_factor_frequency_cutoff():
 
 
 @pytest.mark.parametrize('cutoff', [-1, np.nan, np.inf, [0.01, 0.02]])
-def test_structure_factor_rejects_invalid_frequency_cutoff(cutoff):
+def test_structure_factor_rejects_invalid_frequency_cutoff(cutoff, monkeypatch):
     modes = get_qpt_ph_modes('quartz')
+
+    def unexpected_isotope_lookup(*_args):
+        pytest.fail('cutoff must be validated before loading isotope data')
+
+    monkeypatch.setattr('euphonic.qpoint_phonon_modes._get_isotope_data',
+                        unexpected_isotope_lookup)
     with pytest.raises(ValueError, match='finite non-negative scalar'):
         modes.calculate_structure_factor(
             frequency_min=ureg.Quantity(cutoff, 'meV'))

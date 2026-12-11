@@ -193,7 +193,7 @@ class QpointPhononModes(QpointFrequencies):
         *,
         scattering_lengths: IsotopeDataset = 'Sears1992',
         dw: DebyeWaller | None = None,
-        frequency_min: Quantity | None = None,
+        frequency_min: Quantity = Quantity(0, 'hartree'),
         ) -> StructureFactor:
         """
         Calculate the one phonon inelastic scattering for neutrons at
@@ -228,7 +228,7 @@ class QpointPhononModes(QpointFrequencies):
             converged Monkhort-Pack grid, which need not correspond to the
             q-points of this QpointPhononModes object.
         frequency_min
-            Optional finite, non-negative scalar Quantity in energy units.
+            Finite, non-negative scalar Quantity in energy units. Defaults to zero.
             Set intensities to zero for modes with absolute frequencies below
             this threshold. By default, all modes are included. Use a cutoff
             with care because modes at small nonzero frequencies can also
@@ -274,6 +274,11 @@ class QpointPhononModes(QpointFrequencies):
 
         """  # noqa: E501
 
+        cutoff = frequency_min.to('hartree').magnitude
+        if np.ndim(cutoff) != 0 or not np.isfinite(cutoff) or cutoff < 0:
+            msg = 'frequency_min must be a finite non-negative scalar'
+            raise ValueError(msg)
+
         isotope_data = _get_isotope_data(scattering_lengths)
         sl = isotope_data.get_array(
             self.crystal, 'coherent_scattering_length',
@@ -318,11 +323,7 @@ class QpointPhononModes(QpointFrequencies):
 
         # Take mod squared and divide by frequency to get intensity
         frequencies = np.absolute(self._frequencies)
-        if frequency_min is not None:
-            cutoff = frequency_min.to('hartree').magnitude
-            if np.ndim(cutoff) != 0 or not np.isfinite(cutoff) or cutoff < 0:
-                msg = 'frequency_min must be a finite non-negative scalar'
-                raise ValueError(msg)
+        if cutoff > 0:
             frequencies = np.where(frequencies < cutoff, np.inf, frequencies)
         sf = np.real(np.absolute(term*np.conj(term))/frequencies)
         sf /= 2*self.crystal.n_atoms
