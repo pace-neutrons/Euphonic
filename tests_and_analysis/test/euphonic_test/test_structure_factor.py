@@ -526,3 +526,33 @@ class TestStructureFactorCalculateDos:
         with warnings.catch_warnings(record=True) as warn_record:
              sf.calculate_dos(ebins)
         assert not warn_record
+
+
+@pytest.mark.parametrize(
+    ('calculate', 'data_attribute'), [
+        ('calculate_1d_average', 'y_data'),
+        ('calculate_sqw_map', 'z_data'),
+    ],
+)
+def test_bose_population_at_low_temperature(calculate, data_attribute):
+    crystal = Crystal(
+        np.eye(3)*ureg('angstrom'),
+        np.zeros((1, 3)),
+        np.array(['Si']),
+        np.array([28.0])*ureg('amu'),
+    )
+    sf = StructureFactor(
+        crystal,
+        np.array([[0.1, 0, 0], [0.2, 0, 0]]),
+        np.tile([400.0, 420.0, 425.0], (2, 1))*ureg('meV'),
+        np.ones((2, 3))*ureg('bohr**2'),
+    )
+    energy_bins = np.linspace(-500, 500, 101)*ureg('meV')
+    spectrum = getattr(sf, calculate)
+    with np.errstate(over='raise'):
+        low_temperature = spectrum(energy_bins, temperature=5*ureg.K)
+    zero_temperature = spectrum(energy_bins, temperature=0*ureg.K)
+    npt.assert_array_equal(
+        getattr(low_temperature, data_attribute).magnitude,
+        getattr(zero_temperature, data_attribute).magnitude,
+    )
