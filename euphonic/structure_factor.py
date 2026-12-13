@@ -358,7 +358,11 @@ class StructureFactor(QpointFrequencies):
         temp = temperature.to('K').magnitude
         bose = np.zeros(self._frequencies.shape)
         if temperature > 0:
-            bose[:] = 1/(np.exp(np.absolute(self._frequencies)/(k_B*temp)) - 1)
+            scaled_frequencies = np.absolute(self._frequencies)/(k_B*temp)
+            # Overflow here is the zero-population limit at low temperature.
+            with np.errstate(over='ignore'):
+                denominator = np.exp(scaled_frequencies) - 1
+            bose[:] = 1/denominator
         else:
             bose[:] = 0
         return bose

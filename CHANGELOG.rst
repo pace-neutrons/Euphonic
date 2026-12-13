@@ -7,6 +7,11 @@
     be empty with no q-points. Support ``len()`` to get the number of q-points in
     the data. Empty objects are "falsy".
 
+- Bug fixes
+
+  - Avoid an exponential overflow warning when the Bose population is
+    effectively zero at low temperature.
+
 - Maintenance
 
   - Migrated some CI steps to "ubuntu-slim" containers.
