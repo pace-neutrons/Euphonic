@@ -295,14 +295,17 @@ def main(params: list[str] | None = None) -> None:
     if args.scale is not None:
         spectrum *= args.scale
 
+    if args.save_json:
+        spectrum.to_json_file(args.save_json)
+        if not args.save_to:
+            return
+
     print(f'Plotting figure: max intensity '
           f'{np.nanmax(spectrum.z_data.magnitude) * spectrum.z_data.units:~P}')
     plot_label_kwargs = _plot_label_kwargs(
         args, default_xlabel=f'|q| / {q_min.units:~P}',
         default_ylabel=f'Energy / {spectrum.y_data.units:~P}')
 
-    if args.save_json:
-        spectrum.to_json_file(args.save_json)
     if args.disable_widgets:
         base = [base_style]
     else:

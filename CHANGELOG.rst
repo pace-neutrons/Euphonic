@@ -7,6 +7,11 @@
     be empty with no q-points. Support ``len()`` to get the number of q-points in
     the data. Empty objects are "falsy".
 
+- Bug fixes
+
+  - Fix ``euphonic-powder-map --save-json`` blocking automated workflows
+    with an interactive plot. Use ``--save-to`` as well to save an image.
+
 - Maintenance
 
   - Migrated some CI steps to "ubuntu-slim" containers.
