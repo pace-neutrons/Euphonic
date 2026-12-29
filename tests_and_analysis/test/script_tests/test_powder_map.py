@@ -199,14 +199,23 @@ class TestRegression:
             [*powder_map_args, str(output_file), *quick_calc_params])
         assert output_file.exists()
 
-    @pytest.mark.parametrize('powder_map_args', [
-        [graphite_fc_file, '--save-json']])
-    def test_plot_save_to_json(self, inject_mocks, tmp_path, powder_map_args):
+    @pytest.mark.parametrize('save_plot', [False, True],
+                             ids=['json-only', 'json-and-image'])
+    def test_plot_save_to_json(self, inject_mocks, tmp_path, save_plot):
         output_file = tmp_path / 'test.json'
-        euphonic.cli.powder_map.main(
-            [*powder_map_args, str(output_file), *quick_calc_params])
+        plot_file = tmp_path / 'test.png'
+        args = [graphite_fc_file, '--save-json', str(output_file),
+                *quick_calc_params]
+        if save_plot:
+            args.extend(['--save-to', str(plot_file)])
+        euphonic.cli.powder_map.main(args)
         spec = Spectrum2D.from_json_file(output_file)
         assert isinstance(spec, Spectrum2D)
+        matplotlib.pyplot.show.assert_not_called()
+        if save_plot:
+            assert plot_file.exists()
+        else:
+            assert not matplotlib.pyplot.get_fignums()
 
     @pytest.mark.parametrize('powder_map_args', [
         [get_data_path('util', 'qgrid_444.txt')]])

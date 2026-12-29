@@ -110,7 +110,9 @@ Output to file
 
 The ``--save-json`` option can be used to output the produced
 :ref:`Spectrum2D` object as a Euphonic .json file with a specified
-name for further use in Euphonic or other programs.
+name for further use in Euphonic or other programs. When
+``--save-json`` is used alone, no plot is displayed. To save both the
+JSON data and a plot image, also specify ``--save-to``.
 
 Faster Interpolation with Brille
 --------------------------------
