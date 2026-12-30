@@ -1,12 +1,15 @@
 import builtins
 import json
+import math
 from pathlib import Path
 
 import numpy as np
 import numpy.testing as npt
 import pytest
+from scipy.special import erfc
 
 from euphonic import Crystal, ForceConstants, ureg
+import euphonic.force_constants as fc_module
 from euphonic.readers.phonopy import ImportPhonopyReaderError
 from tests_and_analysis.test.euphonic_test.test_crystal import (
     ExpectedCrystal,
@@ -502,3 +505,233 @@ class TestForceConstantsSetters:
         new_attr = getattr(fc, attr).magnitude*ureg(unit)
         with pytest.raises(err):
             setattr(fc, attr, new_attr)
+
+
+def _reference_dipole_init(
+    crystal: Crystal,
+    born: np.ndarray,
+    dielectric: np.ndarray,
+    dipole_parameter: float = 1.0,
+) -> dict[str, float | np.ndarray]:
+    """Direct pairwise Ewald reference (Gonze & Lee PRB 55, 10355)."""
+    cell_vectors = crystal._cell_vectors
+    recip = crystal.reciprocal_cell.to('1/bohr').magnitude
+    n_atoms = crystal.n_atoms
+    atom_r = crystal.atom_r
+    inv_dielectric = np.linalg.inv(dielectric)
+    sqrt_pi = math.sqrt(math.pi)
+    abc_mag = np.linalg.norm(cell_vectors, axis=1)
+    upper_lambda = (
+        sqrt_pi
+        / np.prod(abc_mag) ** (1.0 / 3)
+        * n_atoms ** (1.0 / 6)
+        * np.linalg.det(dielectric) ** (1.0 / 6)
+        * dipole_parameter
+    )
+    lambda_2 = upper_lambda**2
+    max_shells = 50
+    frac_tol = 1e-15
+
+    n_elems = n_atoms * (n_atoms + 1) // 2
+    H_ab = np.zeros((0, n_elems, 3, 3))
+    cells = np.zeros((0, 3))
+    atom_r_cart = atom_r @ cell_vectors
+    atom_r_e = atom_r_cart @ inv_dielectric
+    r0_max = 0.0
+    for n in range(max_shells):
+        cells_tmp = ForceConstants._get_shell_origins(n)
+        cells_cart = cells_tmp @ cell_vectors
+        cells_e = cells_cart @ inv_dielectric
+        h_tmp = np.zeros((len(cells_tmp), n_elems, 3, 3))
+        idx = 0
+        for i in range(n_atoms):
+            for j in range(i, n_atoms):
+                if not (n == 0 and i == j):
+                    diffs = (atom_r_cart[i] - atom_r_cart[j]) - cells_cart
+                    deltas = (atom_r_e[i] - atom_r_e[j]) - cells_e
+                    norms_2 = np.einsum('ij,ij->i', deltas, diffs) * lambda_2
+                    norms = np.sqrt(norms_2)
+                    exp_t = 2 * np.exp(-norms_2) / (sqrt_pi * norms_2)
+                    erfc_t = erfc(norms) / (norms * norms_2)
+                    f1 = lambda_2 * (
+                        3 * erfc_t / norms_2 + exp_t * (3 / norms_2 + 2)
+                    )
+                    f2 = erfc_t + exp_t
+                    deltas_ab = np.einsum('ij,ik->ijk', deltas, deltas)
+                    h_tmp[:, idx] = (
+                        np.einsum('i,ijk->ijk', f1, deltas_ab)
+                        - np.einsum('i,jk->ijk', f2, inv_dielectric)
+                    )
+                idx += 1
+        if n == 0:
+            r0_max = np.amax(np.abs(h_tmp))
+        if np.amax(np.abs(h_tmp)) > frac_tol * r0_max:
+            H_ab = np.concatenate((H_ab, h_tmp))
+            cells = np.concatenate((cells, cells_tmp))
+        else:
+            break
+    real_q0 = np.zeros((n_atoms, n_atoms, 3, 3))
+    real_q0[np.triu_indices(n_atoms)] = np.sum(H_ab, axis=0)
+    real_q0 *= upper_lambda**3 / math.sqrt(np.linalg.det(dielectric))
+
+    recip_q0 = np.zeros((n_atoms, n_atoms, 3, 3), dtype=np.complex128)
+    gvecs_cart = np.array([[0., 0., 0.]])
+    gvec_phases = np.tile([1. + 0.j], (1, n_atoms))
+    first_shell_max = 0.0
+    for n in range(1, max_shells):
+        gvecs = ForceConstants._get_shell_origins(n)
+        gvecs_cart_tmp = gvecs @ recip
+        gvec_phases_tmp = np.exp(2j * math.pi * (gvecs @ atom_r.T))
+        gvecs_ab = np.einsum('ij,ik->ijk', gvecs_cart_tmp, gvecs_cart_tmp)
+        k_len_2 = np.einsum('ijk,jk->i', gvecs_ab, dielectric) / (4 * lambda_2)
+        recip_exp = np.exp(-k_len_2) / k_len_2
+        rq_tmp = np.zeros((n_atoms, n_atoms, 3, 3), dtype=np.complex128)
+        for i in range(n_atoms):
+            for j in range(i, n_atoms):
+                phase_exp = gvec_phases_tmp[:, i] / gvec_phases_tmp[:, j]
+                rq_tmp[i, j] = np.einsum(
+                    'ijk,i,i->jk', gvecs_ab, phase_exp, recip_exp
+                )
+        if n == 1:
+            first_shell_max = np.amax(np.abs(rq_tmp))
+        if np.amax(np.abs(rq_tmp)) > frac_tol * first_shell_max:
+            gvecs_cart = np.concatenate((gvecs_cart, gvecs_cart_tmp))
+            gvec_phases = np.concatenate((gvec_phases, gvec_phases_tmp))
+            recip_q0 += rq_tmp
+        else:
+            break
+    vol = crystal.cell_volume.to('bohr^3').magnitude
+    recip_q0 *= math.pi / (vol * lambda_2)
+
+    for i in range(1, n_atoms):
+        for j in range(i):
+            real_q0[i, j] = np.conj(real_q0[j, i])
+            recip_q0[i, j] = np.conj(recip_q0[j, i])
+
+    dipole_q0 = np.zeros((n_atoms, 3, 3), dtype=np.complex128)
+    for i in range(n_atoms):
+        for j in range(n_atoms):
+            for a in range(3):
+                for b in range(3):
+                    dipole_q0[i, a, b] += np.sum(
+                        np.einsum('i,j', born[i, a, :], born[j, b, :])
+                        * (recip_q0[i, j] - real_q0[i, j])
+                    )
+        dipole_q0[i] = 0.5 * (dipole_q0[i] + np.transpose(dipole_q0[i]))
+
+    return {
+        'dipole_parameter': dipole_parameter,
+        'lambda': upper_lambda,
+        'H_ab': H_ab,
+        'cells': cells,
+        'gvecs_cart': gvecs_cart,
+        'gvec_phases': gvec_phases,
+        'dipole_q0': dipole_q0,
+    }
+
+
+class TestForceConstantsDipoleCorrection:
+
+    @pytest.mark.parametrize('material', ['quartz', 'NaCl'])
+    @pytest.mark.parametrize('dipole_parameter', [0.75, 1.0, 1.5])
+    def test_dipole_correction_matches_pairwise_reference(
+        self, material, dipole_parameter
+    ):
+        fc = get_fc(material)
+        got = ForceConstants._dipole_correction_init(
+            fc.crystal, fc._born, fc._dielectric, dipole_parameter
+        )
+        ref = _reference_dipole_init(
+            fc.crystal, fc._born, fc._dielectric, dipole_parameter
+        )
+
+        assert got['dipole_parameter'] == ref['dipole_parameter']
+        npt.assert_allclose(got['lambda'], ref['lambda'], rtol=1e-15, atol=0)
+        for key in ('H_ab', 'cells', 'gvecs_cart', 'gvec_phases', 'dipole_q0'):
+            assert got[key].shape == ref[key].shape
+            assert got[key].dtype == ref[key].dtype
+            assert got[key].flags['C_CONTIGUOUS']
+            npt.assert_allclose(got[key], ref[key], rtol=1e-12, atol=1e-12)
+
+        for q in (
+            np.array([0.0, 0.0, 0.0]),
+            np.array([0.1, 0.2, 0.3]),
+            np.array([0.5, -0.25, 0.125]),
+        ):
+            corr = ForceConstants._calculate_dipole_correction(
+                q, fc.crystal, fc._born, fc._dielectric, got
+            )
+            # Hermitian dynamical matrix correction and periodic in q + G
+            npt.assert_allclose(corr, corr.conj().T, rtol=1e-12, atol=1e-12)
+            corr_shifted = ForceConstants._calculate_dipole_correction(
+                q + np.array([1.0, -2.0, 3.0]),
+                fc.crystal,
+                fc._born,
+                fc._dielectric,
+                got,
+            )
+            npt.assert_allclose(corr_shifted, corr, rtol=1e-12, atol=1e-12)
+
+    def test_dipole_correction_chunked_batch_parity(self, monkeypatch):
+        fc = get_fc('quartz')
+        baseline = ForceConstants._dipole_correction_init(
+            fc.crystal, fc._born, fc._dielectric, dipole_parameter=1.0
+        )
+        # Force both per-cell contiguous and multi-batch pair-chunked paths
+        monkeypatch.setattr(fc_module, '_REAL_SHELL_MAX_WORK', 16)
+        chunked = ForceConstants._dipole_correction_init(
+            fc.crystal, fc._born, fc._dielectric, dipole_parameter=1.0
+        )
+        for key in ('H_ab', 'cells', 'gvecs_cart', 'gvec_phases', 'dipole_q0'):
+            npt.assert_allclose(
+                chunked[key], baseline[key], rtol=1e-13, atol=1e-13
+            )
+
+    def test_dipole_correction_single_atom_and_non_spd_fallback(self):
+        # Single-atom crystal produces empty real-space H_ab / cells
+        crystal_1 = Crystal(
+            np.eye(3) * 5.0 * ureg('bohr'),
+            np.array([[0.0, 0.0, 0.0]]),
+            np.array(['Si']),
+            np.array([28.0]) * ureg('amu'),
+        )
+        born_1 = np.zeros((1, 3, 3))
+        diel_1 = np.eye(3) * 2.0
+        d1 = ForceConstants._dipole_correction_init(crystal_1, born_1, diel_1)
+        assert d1['H_ab'].shape == (0, 1, 3, 3)
+        assert d1['cells'].shape == (0, 3)
+        for q in (np.array([0.0, 0.0, 0.0]), np.array([0.1, 0.2, 0.3])):
+            corr = ForceConstants._calculate_dipole_correction(
+                q, crystal_1, born_1, diel_1, d1
+            )
+            npt.assert_allclose(corr, np.zeros((3, 3), dtype=np.complex128))
+
+        # Slightly asymmetric dielectric exercises the non-SPD bound fallback
+        fc = get_fc('NaCl')
+        asym_diel = fc._dielectric.copy()
+        asym_diel[0, 1] = 1e-4
+        got = ForceConstants._dipole_correction_init(
+            fc.crystal, fc._born, asym_diel, dipole_parameter=1.0
+        )
+        ref = _reference_dipole_init(
+            fc.crystal, fc._born, asym_diel, dipole_parameter=1.0
+        )
+        for key in ('H_ab', 'cells', 'gvecs_cart', 'gvec_phases', 'dipole_q0'):
+            npt.assert_allclose(got[key], ref[key], rtol=1e-12, atol=1e-12)
+
+    @pytest.mark.c_extension
+    def test_dipole_python_and_c_extension_parity(self):
+        fc = get_fc('quartz')
+        qpts = np.array([[0.0, 0.0, 0.0], [0.1, 0.2, 0.3], [0.5, 0.0, 0.5]])
+        py_modes = fc.calculate_qpoint_phonon_modes(
+            qpts, dipole_parameter=0.75, use_c=False
+        )
+        c_modes = fc.calculate_qpoint_phonon_modes(
+            qpts, dipole_parameter=0.75, use_c=True, n_threads=1
+        )
+        npt.assert_allclose(
+            py_modes.frequencies.magnitude,
+            c_modes.frequencies.magnitude,
+            rtol=1e-10,
+            atol=1e-10,
+        )
