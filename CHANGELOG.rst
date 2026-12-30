@@ -7,6 +7,14 @@
     be empty with no q-points. Support ``len()`` to get the number of q-points in
     the data. Empty objects are "falsy".
 
+- Improvements
+
+  - Vectorised the real-space, reciprocal-space, and Born-charge contractions
+    in ``ForceConstants._dipole_correction_init`` and
+    ``ForceConstants._calculate_dipole_correction`` and added exact
+    shell-termination bounds, significantly speeding up dipole-correction
+    initialisation and evaluation for large supercells.
+
 - Maintenance
 
   - Migrated some CI steps to "ubuntu-slim" containers.
