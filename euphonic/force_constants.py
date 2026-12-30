@@ -1112,7 +1112,7 @@ casting to real mode gradients.
                     if g_bound * max_inv_diel <= 0.5 * frac_tol * r0_max:
                         break
             cells_e = cells_cart @ inv_dielectric
-            h_ab_tmp = _calculate_dipole_real_shell(
+            h_ab_tmp, shell_max = _calculate_dipole_real_shell(
                 cells_cart,
                 cells_e,
                 atom_r_cart,
@@ -1126,7 +1126,6 @@ casting to real mode gradients.
             )
             # End series when current terms are less than the fractional
             # tolerance multiplied by the term for the cell at R=0
-            shell_max = float(np.amax(np.abs(h_ab_tmp)))
             if n == 0:
                 r0_max = shell_max
             if shell_max > frac_tol * r0_max:
@@ -1134,7 +1133,11 @@ casting to real mode gradients.
                 cells_shells.append(cells_tmp)
             else:
                 break
-        if h_ab_shells:
+        del h_ab_tmp
+        if len(h_ab_shells) == 1:
+            H_ab = h_ab_shells[0]
+            cells = cells_shells[0].astype(np.float64, copy=False)
+        elif h_ab_shells:
             H_ab = np.concatenate(h_ab_shells, axis=0)
             cells = np.concatenate(cells_shells, axis=0).astype(
                 np.float64, copy=False
@@ -1142,6 +1145,7 @@ casting to real mode gradients.
         else:
             H_ab = np.zeros((0, n_elems, 3, 3))
             cells = np.zeros((0, 3))
+        del h_ab_shells, cells_shells
         # Use compact H_ab to fill in upper triangular of realspace term
         real_q0[triu_i, triu_j] = np.sum(H_ab, axis=0)
         real_q0 *= upper_lambda**3 / math.sqrt(np.linalg.det(dielectric))
@@ -1190,18 +1194,21 @@ casting to real mode gradients.
                 if n == 1:
                     first_shell_max = shell_max
                 if shell_max <= frac_tol * first_shell_max:
+                    del gvec_phases_tmp, recip_q0_tmp
                     break
             gvecs_cart_shells.append(gvecs_cart_tmp)
             gvec_phases_shells.append(gvec_phases_tmp)
             recip_q0 += recip_q0_tmp
         gvecs_cart = np.concatenate(gvecs_cart_shells, axis=0)
         gvec_phases = np.concatenate(gvec_phases_shells, axis=0)
+        del gvecs_cart_shells, gvec_phases_shells
         vol = crystal.cell_volume.to('bohr^3').magnitude
         recip_q0 *= math.pi / (vol * lambda_2)
 
         # Calculate the q=0 correction, to be subtracted from the
         # corrected diagonal at each q
         recip_q0 -= real_q0
+        del real_q0
         dipole_q0 = np.einsum(
             'iac,icb->iab',
             born,
@@ -1304,22 +1311,29 @@ casting to real mode gradients.
             np.einsum('ijk,jk->i', kvecs_ab, dielectric) / (4 * lambda_2)
         )
         recip_exp = kvecs_ab * (np.exp(-k_len_2) / k_len_2)[:, None, None]
-        gq_phases = gvec_phases * q_phases[None, :]
-        recip_dipole = _sum_recip_dipole(gq_phases, recip_exp)
+        recip_dipole = _sum_recip_dipole(gvec_phases, recip_exp)
+        recip_dipole *= q_phases[:, None, None, None]
+        recip_dipole *= np.conj(q_phases)[None, :, None, None]
         cell_volume = crystal.cell_volume.to('bohr^3').magnitude
         recip_dipole *= math.pi / (cell_volume * lambda_2)
 
         # Multiply by Born charges and subtract q=0 from diagonal
         recip_dipole -= real_dipole
-        dipole = np.matmul(
-            born[:, None, :, :],
-            np.matmul(recip_dipole, np.swapaxes(born, 1, 2)[None, :, :, :]),
+        born_c = born.astype(np.complex128, copy=False)
+        np.matmul(
+            recip_dipole,
+            np.swapaxes(born_c, 1, 2)[None, :, :, :],
+            out=real_dipole,
         )
+        np.matmul(born_c[:, None, :, :], real_dipole, out=recip_dipole)
+        del real_dipole
         diag_idx = np.arange(n_atoms)
-        dipole[diag_idx, diag_idx] -= dipole_q0
+        recip_dipole[diag_idx, diag_idx] -= dipole_q0
 
-        return np.reshape(np.transpose(dipole, axes=[0, 2, 1, 3]),
-                          (3*n_atoms, 3*n_atoms))
+        return np.reshape(
+            np.transpose(recip_dipole, axes=[0, 2, 1, 3]),
+            (3 * n_atoms, 3 * n_atoms),
+        )
 
     def _get_q_dirs(self, qpts: np.ndarray, qpts_i: np.ndarray,
                    gamma_idx: np.ndarray) -> np.ndarray:
@@ -2018,6 +2032,7 @@ def _check_openmp_conflict(n_threads: int) -> int:
 
 
 _REAL_SHELL_MAX_WORK = 65536
+_RECIP_MAX_WORK = 262144
 
 
 def _eval_ewald_h_ab(
@@ -2055,19 +2070,20 @@ def _calculate_dipole_real_shell(
     sqrt_pi: float,
     *,
     skip_diag: bool,
-) -> np.ndarray:
-    """Calculate real-space Ewald H_ab tensor for one shell of cells."""
+) -> tuple[np.ndarray, float]:
+    """Calculate real-space Ewald H_ab tensor and max |H_ab| for one shell."""
     n_cells = len(cells_cart)
     n_elems = len(triu_i)
     h_ab_tmp = np.zeros((n_cells, n_elems, 3, 3), dtype=np.float64)
     pair_indices = np.flatnonzero(triu_i != triu_j) if skip_diag else None
     n_active = n_elems if pair_indices is None else len(pair_indices)
     if n_active == 0:
-        return h_ab_tmp
+        return h_ab_tmp, 0.0
 
     # Bound temporary workspace to ~4.5 MB while writing contiguously
     # into h_ab_tmp along its inner (pair) axis.
     max_work = _REAL_SHELL_MAX_WORK
+    shell_max = 0.0
     if pair_indices is None and n_elems >= max_work:
         for c_idx in range(n_cells):
             cell_cart = cells_cart[c_idx]
@@ -2078,10 +2094,16 @@ def _calculate_dipole_real_shell(
                 j_idx = triu_j[start:end]
                 diffs = (atom_r_cart[i_idx] - atom_r_cart[j_idx]) - cell_cart
                 deltas = (atom_r_e[i_idx] - atom_r_e[j_idx]) - cell_e
-                h_ab_tmp[c_idx, start:end] = _eval_ewald_h_ab(
+                block = _eval_ewald_h_ab(
                     diffs, deltas, inv_dielectric, lambda_2, sqrt_pi
                 )
-        return h_ab_tmp
+                h_ab_tmp[c_idx, start:end] = block
+                shell_max = max(
+                    shell_max,
+                    abs(float(block.min())),
+                    abs(float(block.max())),
+                )
+        return h_ab_tmp, shell_max
 
     pair_batch = max(1, max_work // max(1, n_cells))
     for start in range(0, n_active, pair_batch):
@@ -2097,10 +2119,16 @@ def _calculate_dipole_real_shell(
         rij_e = atom_r_e[i_idx] - atom_r_e[j_idx]
         diffs = rij_cart[None, :, :] - cells_cart[:, None, :]
         deltas = rij_e[None, :, :] - cells_e[:, None, :]
-        h_ab_tmp[:, sl] = _eval_ewald_h_ab(
+        block = _eval_ewald_h_ab(
             diffs, deltas, inv_dielectric, lambda_2, sqrt_pi
         )
-    return h_ab_tmp
+        h_ab_tmp[:, sl] = block
+        shell_max = max(
+            shell_max,
+            abs(float(block.min())),
+            abs(float(block.max())),
+        )
+    return h_ab_tmp, shell_max
 
 
 def _sum_recip_dipole(
@@ -2108,13 +2136,20 @@ def _sum_recip_dipole(
     weights: np.ndarray,
 ) -> np.ndarray:
     """Compute sum_g weights[g, a, b] * phases[g, i] * conj(phases[g, j])."""
-    n_atoms = phases.shape[1]
-    out = np.empty((n_atoms, n_atoms, 3, 3), dtype=np.complex128)
-    phases_conj = np.conj(phases)
-    for a in range(3):
-        for b in range(a, 3):
-            ab_term = (phases * weights[:, a, b, None]).T @ phases_conj
-            out[:, :, a, b] = ab_term
-            if a != b:
-                out[:, :, b, a] = ab_term
+    n_g, n_atoms = phases.shape
+    out = np.zeros((n_atoms, n_atoms, 3, 3), dtype=np.complex128)
+    # Chunk along G to cap temporary (g_block, n_atoms) complex buffers
+    # at ~4 MiB each regardless of total G-vector count.
+    g_block = max(1, _RECIP_MAX_WORK // max(1, n_atoms))
+    for start in range(0, n_g, g_block):
+        end = min(start + g_block, n_g)
+        ph = phases[start:end]
+        ph_conj = np.conj(ph)
+        w = weights[start:end]
+        for a in range(3):
+            for b in range(a, 3):
+                ab_term = (ph * w[:, a, b, None]).T @ ph_conj
+                out[:, :, a, b] += ab_term
+                if a != b:
+                    out[:, :, b, a] += ab_term
     return out

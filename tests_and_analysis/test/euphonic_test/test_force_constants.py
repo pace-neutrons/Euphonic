@@ -677,8 +677,16 @@ class TestForceConstantsDipoleCorrection:
         baseline = ForceConstants._dipole_correction_init(
             fc.crystal, fc._born, fc._dielectric, dipole_parameter=1.0
         )
-        # Force both per-cell contiguous and multi-batch pair-chunked paths
+        q_pts = (np.array([0.0, 0.0, 0.0]), np.array([0.1, 0.2, 0.3]))
+        baseline_corrs = [
+            ForceConstants._calculate_dipole_correction(
+                q, fc.crystal, fc._born, fc._dielectric, baseline
+            )
+            for q in q_pts
+        ]
+        # Force both per-cell contiguous and multi-batch pair/G-chunked paths
         monkeypatch.setattr(fc_module, '_REAL_SHELL_MAX_WORK', 16)
+        monkeypatch.setattr(fc_module, '_RECIP_MAX_WORK', 64)
         chunked = ForceConstants._dipole_correction_init(
             fc.crystal, fc._born, fc._dielectric, dipole_parameter=1.0
         )
@@ -686,6 +694,11 @@ class TestForceConstantsDipoleCorrection:
             npt.assert_allclose(
                 chunked[key], baseline[key], rtol=1e-13, atol=1e-13
             )
+        for q, expected in zip(q_pts, baseline_corrs, strict=True):
+            got = ForceConstants._calculate_dipole_correction(
+                q, fc.crystal, fc._born, fc._dielectric, chunked
+            )
+            npt.assert_allclose(got, expected, rtol=1e-13, atol=1e-13)
 
     def test_dipole_correction_single_atom_and_non_spd_fallback(self):
         # Single-atom crystal produces empty real-space H_ab / cells
